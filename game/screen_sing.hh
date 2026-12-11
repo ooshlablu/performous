@@ -60,11 +60,20 @@ class ScreenSing: public Screen {
 	  */
 	void activateNextScreen();
 	void instrumentLayout(double time);
+	/// Insert a new instrument into the join-ordered list
+	void addInstrument(Instruments::value_type&& instrument);
+	/// Number of already-joined instruments of the same type (the song track slot the next one gets)
+	unsigned trackSlotFor(input::DevType type) const;
 	void createPauseMenu();
 	void drawMenu();
 	void prepareVoicesMenu(unsigned moveSelectionTo = 0);
 	bool devCanParticipate(input::DevType const& devType) const;
 	size_t players() const; // Always have at least one player to display lyrics and prevent crashes.
+	/// A locked instrument's slot reservation persists even when the controller disconnects.
+	/// The blank slot stays until the controller reconnects into it, or the slot is
+	/// explicitly released (unlock). Keyed by controller SourceId string.
+	void reserveSlot(input::SourceId const& source, int slot);
+	void releaseSlot(input::SourceId const& source);
 
 	Audio& m_audio;
 	Database& m_database;
@@ -83,6 +92,10 @@ class ScreenSing: public Screen {
 	std::unique_ptr<ThemeInstrumentMenu> m_menuTheme;
 	Menu m_menu;
 	Instruments m_instruments;
+	/// Persistent slot reservations keyed by controller SourceId string.
+	/// A reservation survives controller disconnect (the blank slot stays) and is
+	/// released only when the controller reconnects into it, or explicitly unlocked.
+	std::map<std::string, int> m_slotReservations;
 	std::shared_ptr<ThemeSing> theme;
 	AnimValue m_quitTimer;
 	AnimValue m_statusTextSwitch;

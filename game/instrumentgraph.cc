@@ -43,7 +43,9 @@ InstrumentGraph::InstrumentGraph(Game &game, Audio& audio, Song const& song, inp
   m_bigStreak(),
   m_countdown(3), // Display countdown 3 secs before note start
   m_dead(),
-  m_ready()
+  m_ready(),
+  m_locked(),
+  m_slot(-1)
 {
 	double time = m_audio.getPosition();
 	m_jointime = time < 0.0 ? -1.0 : time + join_delay;
@@ -64,6 +66,14 @@ void InstrumentGraph::setupPauseMenu() {
 	m_menu.add(MenuOption(_("Rejoin"), _("Change selections"))).changer(m_rejoin);
 	m_menu.add(MenuOption(_("Restart"), _("Start the song\nfrom the beginning"))).screen("Sing");
 	m_menu.add(MenuOption(_("Quit"), _("Exit to song browser"))).screen("Songs");
+	// Bottom option: lock this instrument's position on screen
+	m_menu.add(MenuOption("", _("Lock this instrument's position\non the screen"))).call([this] {
+		bool wasLocked = m_locked;
+		setLocked(!m_locked);
+		// Notify ScreenSing to manage slot reservations
+		if (onLockChanged) onLockChanged(this, !wasLocked);
+	});
+	m_menu.back().setDynamicName(m_lockOpt);
 }
 
 
@@ -240,6 +250,7 @@ Color const& InstrumentGraph::color(unsigned fret) const {
 
 void InstrumentGraph::unjoin() {
 	m_jointime = getNaN();
+	setLocked(false);  // Unplugged/rejoined devices lose their locked position
 	m_rejoin.b() = false;
 	m_score = 0;
 	m_starmeter = 0;

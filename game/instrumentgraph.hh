@@ -102,6 +102,16 @@ public:
 	bool ready() const { return m_ready; };
 	bool menuOpen() const { return m_menu.isOpen(); }
 	void position(float cx, float width) { m_cx.setTarget(cx); m_width.setTarget(width); }
+	/// Slot locking: when locked, this instrument keeps the screen slot it currently occupies
+	/// (assigned by ScreenSing::instrumentLayout). Unlocking releases the slot again.
+	void setLocked(bool state) { m_locked = state; m_lockOpt = m_locked ? _("Locked") : _("Unlocked"); }
+	bool isLocked() const { return m_locked; }
+	/// Screen slot (-1 = not assigned yet). While locked, instrumentLayout keeps this fixed
+	/// even if other instruments join or leave; the slot then stays reserved but undrawn.
+	void setSlot(int slot) { m_slot = slot; }
+	int getSlot() const { return m_slot; }
+	/// Callback invoked when the lock state changes (so ScreenSing can manage reservations)
+	std::function<void(InstrumentGraph*, bool)> onLockChanged;
 	size_t stream() const { return m_stream; }
 	virtual double correctness() const { return m_correctness.get(); }
 	virtual unsigned getScore() const { return static_cast<unsigned>(clamp(m_score * m_scoreFactor, 0.0, 10000.0)); }
@@ -157,6 +167,7 @@ public:
 	std::string m_trackOpt;
 	std::string m_difficultyOpt;
 	std::string m_leftyOpt;
+	std::string m_lockOpt; /// dynamic name for the lock/unlock menu option
 
 	// Misc counters etc.
 	unsigned m_pads; /// how many panels the current gaming mode uses
@@ -173,4 +184,6 @@ public:
 	double m_jointime; /// when the player joined
 	unsigned m_dead; /// how many notes has been passed without hitting buttons
 	bool m_ready;
+	bool m_locked; /// position is locked to the current screen slot
+	int m_slot; /// screen slot occupied (-1 = not laid out yet); frozen while locked
 };

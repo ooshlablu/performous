@@ -212,6 +212,30 @@ void ScreenSing::exit() {
 	getGame().showLogo();
 }
 
+/// Insert a new instrument into the join-ordered list
+void ScreenSing::addInstrument(Instruments::value_type&& instrument) {
+	m_instruments.push_back(std::move(instrument));
+}
+
+/// Number of already-joined instruments of the same type (the song track slot the next one gets)
+unsigned ScreenSing::trackSlotFor(input::DevType type) const {
+	unsigned slot = 0;
+	for (auto const& instrument: m_instruments) {
+		if (instrument->getGraphType() == type) ++slot;
+	}
+	return slot;
+}
+
+/// Reserve a screen slot for a controller (persists across disconnects)
+void ScreenSing::reserveSlot(input::SourceId const& source, int slot) {
+	m_slotReservations[source.toString()] = slot;
+}
+
+/// Release a slot reservation (called when explicitly unlocking)
+void ScreenSing::releaseSlot(input::SourceId const& source) {
+	m_slotReservations.erase(source.toString());
+}
+
 /// Manages the instrument drawing
 void ScreenSing::instrumentLayout(double time) {
 	if (!m_song->hasControllers()) {
@@ -223,10 +247,12 @@ void ScreenSing::instrumentLayout(double time) {
 		return;
 	}
 	auto& window = getGame().getWindow();
-	int count_alive = 0, count_menu = 0, i = 0;
-	// Remove dead instruments and do the counting
+	int count_alive = 0, count_menu = 0;
+	// Remove dead instruments and do the counting. When a locked controller disconnects,
+	// its slot reservation persists (blank slot remains) so the controller can rejoin there.
 	for (Instruments::iterator it = m_instruments.begin(); it != m_instruments.end(); ) {
 		if ((*it)->dead()) {
+			// Reservation for this controller's slot stays in m_slotReservations
 			it = m_instruments.erase(it);
 			continue;
 		}
@@ -238,27 +264,61 @@ void ScreenSing::instrumentLayout(double time) {
 		// Handle pause
 		bool shouldPause = count_menu > 0 || m_menu.isOpen();
 		if (shouldPause != m_audio.isPaused()) m_audio.togglePause();
-	} else if (time < -0.5) {
-		// Display help if no-one has joined yet
+	} else if (time < -0.5 && m_slotReservations.empty()) {
+		// Display help if no-one has joined yet and no slots are reserved
 		ColorTrans c(window, Color::alpha(static_cast<float>(clamp(-1.0 - 2.0 * time))));
 		m_help->draw(window);
 	}
-	double iw = std::min(0.5, 1.0 / count_alive);
+	// Layout: the screen is divided into slots, each as wide as one instrument graph.
+	// - Locked instruments keep the slot they were locked to (frozen in m_slot).
+	// - Slot reservations (m_slotReservations) persist across disconnects: a blank slot
+	//   remains reserved for the controller until it reconnects or is explicitly unlocked.
+	// - Unlocked instruments are assigned the free slots in join order, which places them
+	//   to the right of all locked/reserved controllers.
+	int slotCount = 0;
+	std::set<int> claimed;  // Slots occupied by living instruments or reserved
+	// First, claim slots for living locked instruments and their reservations
+	for (auto const& instrument: m_instruments) {
+		if (instrument->isLocked()) {
+			claimed.insert(instrument->getSlot());
+			m_slotReservations[instrument->getSourceId()] = instrument->getSlot();
+			if (instrument->getSlot() + 1 > slotCount) slotCount = instrument->getSlot() + 1;
+		}
+	}
+	// Then, claim slots for persistent reservations (even if the controller is gone)
+	for (auto const& [sourceId, slot]: m_slotReservations) {
+		claimed.insert(slot);
+		if (slot + 1 > slotCount) slotCount = slot + 1;
+	}
+	// Assign free slots to unlocked instruments (join order = list order).
+	// Since locked/reserved slots are already claimed, unlocked ones fill in after them.
+	int nextFree = 0;
+	for (auto const& instrument: m_instruments) {
+		if (instrument->isLocked()) continue;
+		while (claimed.count(nextFree)) ++nextFree;
+		instrument->setSlot(nextFree);
+		claimed.insert(nextFree);
+		++nextFree;
+		if (nextFree > slotCount) slotCount = nextFree;
+	}
+	int totalSlots = slotCount;
+	if (totalSlots < 1) totalSlots = 1;  // Safety: no division by zero
+	double iw = std::min(0.5, 1.0 / static_cast<double>(totalSlots));
 	typedef std::pair<unsigned, double> CountSum;
 	std::map<std::string, CountSum> volume; // Stream id to (count, sum)
 	std::map<std::string, CountSum> pitchbend; // Stream id to (count, sum)
-	for (Instruments::iterator it = m_instruments.begin(); it != m_instruments.end(); ++it, ++i) {
-		(*it)->engine();
-		(*it)->position(static_cast<float>((0.5f + static_cast<float>(i) - 0.5f * static_cast<float>(count_alive)) * iw), static_cast<float>(iw)); // Do layout stuff
-		(*it)->draw(time);
+	for (auto const& instrument: m_instruments) {
+		instrument->engine();
+		instrument->position(static_cast<float>((0.5 + static_cast<float>(instrument->getSlot()) - 0.5 * static_cast<float>(totalSlots)) * iw), static_cast<float>(iw)); // Do layout stuff
+		instrument->draw(time);
 		{
-			CountSum& cs = volume[(*it)->getTrack()];
+			CountSum& cs = volume[instrument->getTrack()];
 			cs.first++;
-			cs.second += (*it)->correctness();
+			cs.second += instrument->correctness();
 		}{
-			CountSum& cs = pitchbend[(*it)->getTrack()];
+			CountSum& cs = pitchbend[instrument->getTrack()];
 			cs.first++;
-			cs.second += (*it)->getWhammy();
+			cs.second += instrument->getWhammy();
 		}
 	}
 	// Set volume levels (averages of all instruments playing that track)
@@ -360,9 +420,30 @@ void ScreenSing::manageEvent(input::NavEvent const& event) {
 			}
 			if (!msg.empty()) getGame().flashMessage(msg, 0.0f, 0.1f, 0.1f);
 			else if (type == input::DevType::DANCEPAD)
-				m_instruments.push_back(std::make_unique<DanceGraph>(getGame(), m_audio, *m_song, dev));
-			else if (type != input::DevType::GENERIC)
-				m_instruments.push_back(std::make_unique<GuitarGraph>(getGame(), m_audio, *m_song, dev, m_instruments.size()));
+				addInstrument(std::make_unique<DanceGraph>(getGame(), m_audio, *m_song, dev));
+			else if (type != input::DevType::GENERIC) {
+				// Song track slot depends on join order, not screen position (see instrumentLayout).
+				auto graph = std::make_unique<GuitarGraph>(getGame(), m_audio, *m_song, dev, static_cast<int>(trackSlotFor(type)));
+				// If this controller has a slot reservation (from a previous disconnect), use it
+				auto it = m_slotReservations.find(dev->source.toString());
+				if (it != m_slotReservations.end()) {
+					graph->setSlot(it->second);
+					graph->setLocked(true);  // Rejoin into reserved slot = still locked
+					m_slotReservations.erase(it);  // Reservation consumed
+				}
+				// Wire up lock-change callback so ScreenSing can manage reservations
+				input::SourceId source = dev->source;  // Capture for the callback
+				graph->onLockChanged = [this, source](InstrumentGraph* instr, bool nowLocked) {
+					if (nowLocked) {
+						// Locking: reserve the current slot for this controller
+						reserveSlot(source, instr->getSlot());
+					} else {
+						// Unlocking: release the reservation
+						releaseSlot(source);
+					}
+				};
+				addInstrument(std::move(graph));
+			}
 		}
 	}
 
