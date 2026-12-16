@@ -9,6 +9,7 @@ set(SOURCE_FILES
 	"configurationtest.cc"
 	"cycletest.cc"
 	"danceenginetest.cc"
+	"findfiletest.cc"
 	"fixednotegraphscalertest.cc"
 	"gamerecordertest.cc"
 	"gamereplay.cc"
