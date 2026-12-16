@@ -1,3 +1,9 @@
+// *** REPRO BRANCH: this branch intentionally REMOVES the findFile() guard so
+// *** the Windows CI run goes RED and proves the bug reported in the PR #1178
+// *** review thread is real. Do not merge this branch. The test itself is the
+// *** same as on cpprestsdk-is-dead-windows-path-test, where the guard is in
+// *** place and these tests pass.
+//
 // Tests for the web server's static-file path guard (PR #1178 review thread).
 //
 // The review asked whether the rewritten web server can be tricked into serving

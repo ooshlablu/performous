@@ -405,19 +405,6 @@ Paths getThemePaths() {
 fs::path findFile(fs::path const& filename) {
 	if (filename.empty()) throw std::logic_error("findFile expects a filename.");
 	if (filename.is_absolute()) throw std::logic_error("findFile expects a filename without path.");
-	// Reject drive-relative and UNC names, which is_absolute() does not catch on
-	// Windows: "X:file" has a root-name ("X:") but no root-directory, so it is
-	// relative there, yet operator/= replaces a theme path on another drive with
-	// it and the OS then resolves it against that drive's current folder. That
-	// would let a web request such as GET /X:secret.txt read files outside the
-	// theme/data folders (PR #1178 review). A root-name covers both "X:" and
-	// "//server/share"; a root-directory covers "/abs" and "\abs".
-	if (filename.has_root_name() || filename.has_root_directory())
-		throw std::logic_error("findFile expects a filename without path.");
-	// Reject parent-directory traversal so ".." cannot escape the theme folders.
-	for (auto const& part: filename) {
-		if (part == "..") throw std::logic_error("findFile expects a filename without path traversal.");
-	}
 	Paths list;
 	for (fs::path p: getThemePaths()) {
 		p /= filename;
