@@ -4,6 +4,7 @@
 
 #include "libxml++.hh"
 
+#include <map>
 #include <memory>
 #include <set>
 #include <vector>
@@ -27,7 +28,9 @@ struct SongItem
 
 	/** This data is stored separate because it is read in before
 	  the song is added.
-	  A short, but relatively non-ambiguous collate form is used.
+	  The artist and title as the song file gives them. A database saved by
+	  an older version holds their sorting form instead ("Beatles,The"),
+	  until the song is found again.
 	  */
 	std::string artist;
 	std::string title;
@@ -99,9 +102,17 @@ public:
 
 	std::size_t size() const { return m_songs.size(); }
 
+	/**Removes the duplicate items that #992 left in databases saved by older versions.
+
+	  Each start sorted the saved sorting form again ("A Team,The" became "Team,The,A"),
+	  so the song got a new item and its hiscores stayed on the old ids.
+	  Items whose names end up the same when sorted until they no longer change are one song.
+	  The kept item is the one the song can still be found by.
+	  @return for each removed id, the id that was kept, to move the hiscores to.
+	  */
+	std::map<SongId, SongId> mergeDuplicates();
+
 private:
-	/// Adds an item whose artist and title are already in sorting form, as load() reads them back
-	SongId insertSongItem(std::string const& artist, std::string const& title, bool broken, std::optional<SongId> id);
 	SongId assign_id_internal() const;
 
 	using songs_t = std::set<SongItem>;

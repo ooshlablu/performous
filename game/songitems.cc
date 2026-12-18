@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <memory>
 #include <string>
+#include <utility>
 
 
 void SongItems::load(xmlpp::NodeSet const& n) {
@@ -27,9 +28,7 @@ void SongItems::load(xmlpp::NodeSet const& n) {
         auto a_broken = element.get_attribute("broken");
         auto const broken = (a_broken && a_broken->get_value() == "true");
 
-        // The file holds the sorting form that addSongItem() made. Sorting it again would move a second leading
-        // word of game/sorting_ignore ("A Team,The" becomes "Team,The,A"), and the song would no longer be found (#992).
-        insertSongItem(a_artist->get_value(), a_title->get_value(), broken, static_cast<SongId>(std::stoul(a_id->get_value())));
+        addSongItem(a_artist->get_value(), a_title->get_value(), broken, static_cast<SongId>(std::stoul(a_id->get_value())));
     }
 }
 
@@ -44,12 +43,6 @@ void SongItems::save(xmlpp::Element* songs) {
 }
 
 SongId SongItems::addSongItem(std::string const& artist, std::string const& title, bool broken, std::optional<SongId> _id) {
-    songMetadata collateInfo{ {"artist", artist}, {"title", title} };
-    UnicodeUtil::collate(collateInfo);
-    return insertSongItem(collateInfo["artist"], collateInfo["title"], broken, _id);
-}
-
-SongId SongItems::insertSongItem(std::string const& artist, std::string const& title, bool broken, std::optional<SongId> _id) {
     SongItem si;
     si.id = _id ? *_id : assign_id_internal();
     si.artist = artist;
@@ -75,8 +68,9 @@ void SongItems::addSong(SongPtr song) {
     // it->song.reset(song); // does not work, it is a read only structure...
 
     // fill up the rest of the information
-    si.artist = it->artist;
-    si.title = it->title;
+    // The name of the song replaces the sorting form that an older version saved
+    si.artist = song->artist;
+    si.title = song->title;
     si.setBroken(it->isBroken());
     si.setSong(song);
 
@@ -84,17 +78,79 @@ void SongItems::addSong(SongPtr song) {
     m_songs.insert(si);
 }
 
-std::optional<SongId> SongItems::lookup(Song const& song) const {
-    auto const si = std::find_if(m_songs.begin(), m_songs.end(), [&song](SongItem const& si) {
-
+namespace {
+    bool sameText(std::string const& lhs, std::string const& rhs) {
         // This is not always really correct but in most cases these inputs should have been normalized into unicode at one point during their life time.
-        if (song.collateByArtistOnly.length() != si.artist.length() ||
-            song.collateByTitleOnly.length() != si.title.length()) return false;
+        if (lhs.length() != rhs.length()) return false;
+        return UnicodeUtil::caseEqual(lhs, rhs, true);
+    }
+}
 
-        return UnicodeUtil::caseEqual(song.collateByArtistOnly, si.artist, true) && UnicodeUtil::caseEqual(song.collateByTitleOnly, si.title, true);
+std::optional<SongId> SongItems::lookup(Song const& song) const {
+    auto si = std::find_if(m_songs.begin(), m_songs.end(), [&song](SongItem const& si) {
+        return sameText(song.artist, si.artist) && sameText(song.title, si.title);
+        });
+    if (si != m_songs.end()) return si->id;
+    // A database saved by an older version holds the sorting form of game/sorting_ignore. It is found only as long as
+    // that setting is unchanged, and addSong() then replaces it with the name of the song.
+    si = std::find_if(m_songs.begin(), m_songs.end(), [&song](SongItem const& si) {
+        return sameText(song.collateByArtistOnly, si.artist) && sameText(song.collateByTitleOnly, si.title);
         });
     if (si != m_songs.end()) return si->id;
     return std::nullopt;
+}
+
+namespace {
+    SongItem itemWithId(SongId id) {
+        SongItem si;
+        si.id = id;
+        return si;
+    }
+
+    /// Sorts a name with game/sorting_ignore until it no longer changes, which is where the sorting of #992 ended up.
+    /// Gives the sorted name and the number of sorts that still changed it.
+    std::pair<std::string, unsigned> sortedForGood(std::string name) {
+        unsigned sorts = 0;
+        for (; sorts < 16; ++sorts) {
+            songMetadata collateInfo{ {"name", name} };
+            UnicodeUtil::collate(collateInfo);
+            if (collateInfo["name"] == name) break;
+            name = collateInfo["name"];
+        }
+        return { UnicodeUtil::toLower(name), sorts };
+    }
+}
+
+std::map<SongId, SongId> SongItems::mergeDuplicates() {
+    struct Duplicate {
+        SongId id;
+        unsigned sortsLeft; ///< how many more sorts the artist and title of this item would take
+    };
+    std::map<std::pair<std::string, std::string>, std::vector<Duplicate>> groups;
+    for (auto const& item: m_songs) {
+        auto const [artist, artistSorts] = sortedForGood(item.artist);
+        auto const [title, titleSorts] = sortedForGood(item.title);
+        groups[{artist, title}].push_back({item.id, artistSorts + titleSorts});
+    }
+
+    std::map<SongId, SongId> merged;
+    for (auto const& [name, items]: groups) {
+        if (items.size() < 2) continue;
+        // The song is found by its name or by its sorting form, which is that name sorted once. Each start of an older
+        // version sorted the saved items once more, and they were never found again: "The A Team" became "A Team,The",
+        // then "Team,The,A". So the item the song is found by is the one that is the least sorted: the one with the most
+        // sorts left. A name can start with several ignored words ("La La La Love Song"), so an item that is never found
+        // can still change when sorted. Among equals, lookup() finds the lowest id, which comes first.
+        auto const keep = std::max_element(items.begin(), items.end(), [](Duplicate const& a, Duplicate const& b) {
+            return a.sortsLeft < b.sortsLeft;
+        })->id;
+        for (auto const& item: items) {
+            if (item.id == keep) continue;
+            merged[item.id] = keep;
+            m_songs.erase(itemWithId(item.id));
+        }
+    }
+    return merged;
 }
 
 SongId SongItems::getSongId(SongPtr const& song) const {
