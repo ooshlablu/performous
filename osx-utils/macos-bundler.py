@@ -287,6 +287,25 @@ def bundle_libs():
 	dedupe_rpaths()
 	return
 
+def extract_debug_symbols():
+	# The linked Mach-O carries DWARF debug info, but it is easy to lose it during
+	# packaging (dylibbundler relinking, codesign, or a strip step). dsymutil walks
+	# the executable's debug sections and materialises them into a standalone .dSYM
+	# bundle next to the .app, so the symbols survive whatever happens to the binary
+	# afterwards and can be attached to crash reports / symbolicated with lldb.
+	exe = Path(f"{performous_out_dir}/Performous.app/Contents/MacOS/Performous")
+	dsym = Path(f"{performous_out_dir}/Performous.dSYM")
+	if not exe.is_file():
+		print(f"--- No executable at {exe}; skipping debug symbol extraction.")
+		return
+	if dsym.exists():
+		shutil.rmtree(str(dsym))
+	execute(fr"""
+		dsymutil -o "{dsym}" "{exe}"
+	""")
+	print(f"--- Debug symbols extracted to {dsym}")
+	return
+
 def verify_bundle():
 	# Guards against shipping a .dmg with a broken .app inside it:
 	# partial build/install, dylibbundler run that silently skipped a dependency,
@@ -542,6 +561,7 @@ if __name__ == "__main__":
 		execute(f"make -C {performous_build_dir} -j {arguments['--jobs']} install VERBOSE=1")
 		if arguments["--debug"] != True:
 			bundle_libs()
+			extract_debug_symbols()
 
 			if arguments["--verify-bundle"] == True:
 				verify_bundle()
