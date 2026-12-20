@@ -58,9 +58,12 @@ jobs:
             if (!artifacts.length) {
               return core.error(`No artifacts found`);
             }
+            // Escape Markdown special characters in artifact names, otherwise
+            // things like "~name~" get rendered as strikethrough text.
+            const escapeMarkdown = (text) => text.replace(/([\\`*_{}\[\]()#+\-.!|~>])/g, '\\$1');
             let body = `Download the artifacts for this pull request:\n`;
             for (const art of artifacts) {
-              body += `\n* [${art.name}.zip](https://nightly.link/${owner}/${repo}/actions/artifacts/${art.id}.zip)`;
+              body += `\n* [${escapeMarkdown(art.name)}.zip](https://nightly.link/${owner}/${repo}/actions/artifacts/${art.id}.zip)`;
             }
             body += `  \n\nThis service is provided by [nightly.link](https://github.com/oprypin/nightly.link). These artifacts will expire in 90 days and will not be available for download after that time.`;
             core.info("Review thread message body:", body);
