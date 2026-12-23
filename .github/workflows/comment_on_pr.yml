@@ -62,10 +62,58 @@ jobs:
             // things like "~name~" get rendered as strikethrough text.
             const escapeMarkdown = (text) => text.replace(/([\\`*_{}\[\]()#+\-.!|~>])/g, '\\$1');
             let body = `Download the artifacts for this pull request:\n`;
+            // Package formats that identify their OS on their own. A package
+            // like "...-ubuntu_24.04.deb.zip" needs no lookup at all: the
+            // family is the distro token in the name, so new distros and
+            // versions are grouped correctly with no changes here.
+            const SELF_LABELLING = /-([a-z]+)_[a-z0-9.]+\.[a-z0-9]+\.zip$/i;
+            // Formats that only say what kind of package they are, so they
+            // need an explicit OS. Only new package formats need an entry.
+            const FORMAT_OS = {
+              appimage: 'AppImage',
+              dmg: 'macOS packages',
+              dsym: 'macOS packages',
+              exe: 'Windows packages',
+              msi: 'Windows packages',
+            };
+            // Fallback heading for artifacts that match neither.
+            const OTHER = 'Other artifacts';
+
+            const link = (art) =>
+              `* [${escapeMarkdown(art.name)}.zip](https://nightly.link/${owner}/${repo}/actions/artifacts/${art.id}.zip)`;
+
+            // Read the OS straight out of the artifact name. Linux packages
+            // carry their distro in the name; the rest are keyed off the
+            // package extension.
+            const osFor = (name) => {
+              const self = name.match(SELF_LABELLING);
+              if (self) {
+                const family = self[1].toLowerCase();
+                return family.charAt(0).toUpperCase() + family.slice(1);
+              }
+              const ext = name.toLowerCase().match(/\.([a-z0-9]+)\.zip$/);
+              return (ext && FORMAT_OS[ext[1]]) || OTHER;
+            };
+
+            // Bucket the artifacts that actually exist by OS, keeping the
+            // order the versions were published in so each group stays
+            // together instead of getting a header per release.
+            const groups = new Map();
             for (const art of artifacts) {
-              body += `\n* [${escapeMarkdown(art.name)}.zip](https://nightly.link/${owner}/${repo}/actions/artifacts/${art.id}.zip)`;
+              const os = osFor(art.name);
+              if (!groups.has(os)) {
+                groups.set(os, []);
+              }
+              groups.get(os).push(art);
             }
-            body += `  \n\nThis service is provided by [nightly.link](https://github.com/oprypin/nightly.link). These artifacts will expire in 90 days and will not be available for download after that time.`;
+
+            for (const [os, items] of groups) {
+              body += `\n### ${os}\n`;
+              for (const art of items) {
+                body += `${link(art)}\n`;
+              }
+            }
+            body += `\nThis service is provided by [nightly.link](https://github.com/oprypin/nightly.link). These artifacts will expire in 90 days and will not be available for download after that time.`;
             core.info("Review thread message body:", body);
             await upsertComment(owner, repo, pr.number,
               "nightly-link", body);
