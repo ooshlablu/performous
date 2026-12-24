@@ -131,6 +131,26 @@ try_binary_first() {
                         break # Stop trying this job
                     fi
                 else
+                    # MacPorts distfiles mirrors can serve a truncated/changed copy of a
+                    # distfile (e.g. freedesktop tag re-pushes producing new byte content
+                    # under the same version), causing checksum/size mismatches even though
+                    # the upstream source is unchanged. Wipe the poisoned distfile and retry
+                    # once so the fetch restarts from a mirror that still has the good copy.
+                    if grep -q "mismatch for" "$log_file"; then
+                        local poisoned_distfile
+                        poisoned_distfile=$(grep -oE "mismatch for [^ ]+" "$log_file" | head -n1 | cut -d' ' -f3)
+                        if [[ -n "$poisoned_distfile" ]]; then
+                            echo "--> RECOVERY: Checksum mismatch for distfile '$poisoned_distfile'; removing and retrying."
+                            # Delete every copy of the poisoned distfile under the MacPorts
+                            # tree. Distfiles are cached in distfiles/<subdir>/<name>
+                            # In this case it is better to use find rather deleting with ports
+                            # because deleting with ports could remove other ports that other deps
+                            # depend on, which would require a lot of rebuilding for 1 bad download
+                            sudo find /opt/local/var/macports -name "$poisoned_distfile" -delete
+                            attempt_counter=0
+                            continue
+                        fi
+                    fi
                     # Fallback for generic errors (checksum mismatch, configure error, etc)
                     # OR if we couldn't parse the specific dependency name.
                     echo "--> ERROR: Could not identify specific missing binary or encountered a generic error."
